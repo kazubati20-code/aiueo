@@ -1,0 +1,1856 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>P2P Connect Hub (強化版)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Meiryo', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+  <!-- PeerJS (443ポート WebRTC P2P) & MQTT.js -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    /* カスタムスクロールバー */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.6); }
+
+    /* フェルトトランプ卓 */
+    .felt-table {
+      background: radial-gradient(circle at center, #146c43 0%, #0d4b2f 65%, #072b1b 100%);
+      box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.65), 0 8px 24px rgba(0, 0, 0, 0.35);
+      border: 8px solid #5c3a21;
+    }
+    .playing-card {
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 10px;
+      box-shadow: 0 3px 8px rgba(0,0,0,0.35);
+      transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+      user-select: none;
+    }
+    .playing-card.selected {
+      transform: translateY(-14px);
+      box-shadow: 0 10px 18px rgba(250, 204, 21, 0.55);
+      border: 2px solid #facc15;
+    }
+    @keyframes highlightFlash {
+      0%, 100% { background-color: transparent; }
+      40% { background-color: rgba(99, 102, 241, 0.25); }
+    }
+    .msg-highlight {
+      animation: highlightFlash 1.4s ease;
+      border-radius: 12px;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 h-[100dvh] w-full overflow-hidden flex flex-col font-sans">
+
+  <!-- BANロックバナー -->
+  <div id="ban-banner" class="hidden fixed inset-0 z-50 bg-slate-950/95 backdrop-blur flex items-center justify-center p-6">
+    <div class="max-w-md w-full bg-rose-950/80 border border-rose-500/50 rounded-3xl p-6 text-center shadow-2xl">
+      <div class="text-5xl mb-3">⛔</div>
+      <h2 class="text-xl font-extrabold text-white mb-2">アクセスが制限されています</h2>
+      <p class="text-sm text-rose-200 mb-4">管理者によりあなたのIDはBANされました。チャット・通話・画面共有・ゲーム操作は利用できません。</p>
+      <div id="ban-reason-text" class="text-xs text-rose-300 font-mono bg-black/30 rounded-xl p-2.5"></div>
+    </div>
+  </div>
+
+  <!-- トースト通知コンテナ -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-xs w-full"></div>
+
+  <!-- メインコンテナ -->
+  <div class="flex flex-1 min-h-0 w-full relative overflow-hidden">
+
+    <!-- モバイル用オーバーレイ -->
+    <div id="sidebar-backdrop" onclick="toggleSidebar(false)" class="hidden fixed inset-0 bg-black/50 z-30 md:hidden"></div>
+
+    <!-- 左サイドバー -->
+    <aside id="sidebar" class="fixed md:static inset-y-0 left-0 z-40 w-72 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transform -translate-x-full md:translate-x-0 transition-transform duration-200 ease-out shrink-0">
+      <!-- ブランドヘッダー -->
+      <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white font-black shadow-md shrink-0">P2</div>
+          <div class="min-w-0">
+            <h1 class="text-sm font-extrabold truncate">P2P Connect Hub</h1>
+            <div class="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span id="conn-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+              <span id="conn-status-text" class="truncate">接続準備中...</span>
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button onclick="toggleTheme()" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-sm transition" title="テーマ切替">🌗</button>
+          <button onclick="toggleSidebar(false)" class="md:hidden p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-sm">✕</button>
+        </div>
+      </div>
+
+      <!-- 通信方式の選択 -->
+      <div class="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+        <div class="flex items-center justify-between">
+          <label for="conn-mode-select" class="text-[11px] font-bold text-slate-500 dark:text-slate-400">📡 通信方式の選択</label>
+          <div class="flex items-center gap-1">
+            <button onclick="runNetworkDiagnostics()" class="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[10px] font-bold transition" title="接続診断">🩺 診断</button>
+            <button onclick="reconnectNetwork()" class="px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 text-[10px] font-bold transition">🔄 再接続</button>
+          </div>
+        </div>
+        <select id="conn-mode-select" onchange="changeConnMode(this.value)" class="w-full text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="hybrid">🌐 自動ハイブリッド（全通信ON）</option>
+          <option value="online">🌍 オンラインP2P（MQTT＋WebRTC）</option>
+          <option value="webrtc443">🔒 443ポートWebRTC限定（学校Wi-Fi向け）</option>
+          <option value="local">🏠 ローカルP2P限定（同一端末・オフライン）</option>
+        </select>
+      </div>
+
+      <!-- クイック部屋合流バー -->
+      <div class="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
+        <div class="flex gap-1.5">
+          <input id="quick-room-input" type="text" placeholder="部屋名（合言葉）で入室..." onkeydown="if(event.key==='Enter') quickJoinRoom()" class="flex-1 min-w-0 text-xs rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button onclick="quickJoinRoom()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0 transition">入室</button>
+        </div>
+        <div class="flex gap-1.5">
+          <button onclick="openCreateRoomModal()" class="flex-1 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold transition">＋ 部屋作成</button>
+          <button onclick="openConnectPeerModal()" class="flex-1 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold transition">🔗 ID接続</button>
+        </div>
+      </div>
+
+      <!-- スクロール領域（部屋・DM・オンラインメンバー） -->
+      <div class="flex-1 overflow-y-auto p-3 space-y-4">
+        <!-- 部屋リスト -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5 px-1">
+            <span class="text-[11px] font-extrabold tracking-wider text-slate-400 uppercase">💬 部屋一覧</span>
+          </div>
+          <div id="room-list" class="space-y-1"></div>
+        </div>
+
+        <!-- DMリスト -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5 px-1">
+            <span class="text-[11px] font-extrabold tracking-wider text-slate-400 uppercase">✉️ ダイレクトメッセージ</span>
+          </div>
+          <div id="dm-list" class="space-y-1"></div>
+        </div>
+
+        <!-- 同室 / オンラインメンバー -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5 px-1">
+            <span class="text-[11px] font-extrabold tracking-wider text-slate-400 uppercase">👥 メンバー (<span id="online-count">0</span>)</span>
+          </div>
+          <div id="online-members-list" class="space-y-1.5"></div>
+        </div>
+      </div>
+
+      <!-- 自分のプロフィールフッター -->
+      <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex items-center justify-between gap-2">
+        <button onclick="openProfileModal()" class="flex items-center gap-2.5 min-w-0 flex-1 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800 p-1.5 rounded-xl transition">
+          <div id="my-avatar-box" class="w-9 h-9 rounded-2xl bg-indigo-100 dark:bg-indigo-900/60 flex items-center justify-center text-lg overflow-hidden shrink-0">😎</div>
+          <div class="min-w-0 flex-1">
+            <div id="my-name-label" class="text-xs font-extrabold truncate">ゲスト</div>
+            <div id="my-id-label" class="text-[10px] font-mono text-slate-500 truncate">ID: ---</div>
+          </div>
+        </button>
+        <div class="flex items-center gap-1 shrink-0">
+          <button onclick="copyMyId()" class="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs" title="自分のIDをコピー">📋</button>
+          <button onclick="openAdminModal()" class="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs" title="管理者モード">🛡️</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右メインエリア -->
+    <main class="flex-1 flex flex-col min-w-0 bg-slate-50 dark:bg-slate-950">
+      <!-- 管理者お知らせバー -->
+      <div id="admin-announcement-bar" class="hidden bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+        <span id="admin-announcement-text" class="truncate"></span>
+      </div>
+
+      <!-- ヘッダー -->
+      <header class="h-14 px-3 sm:px-4 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <button onclick="toggleSidebar(true)" class="md:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm shrink-0">☰</button>
+          <div class="min-w-0">
+            <h2 id="current-room-title" class="text-sm sm:text-base font-extrabold truncate"># ロビー</h2>
+            <p id="current-room-subtitle" class="text-[11px] text-slate-500 dark:text-slate-400 truncate">みんなが集まるメインチャット</p>
+          </div>
+        </div>
+
+        <!-- アクションボタン群 -->
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button onclick="toggleCurrentRoomNotification()" id="btn-room-notif-toggle" class="p-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 text-sm transition" title="この部屋の通知: ON（クリックでOFF）">
+            🔔
+          </button>
+          <button onclick="toggleGlobalNotification()" id="btn-global-notif-toggle" class="hidden sm:inline-flex p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold transition" title="全体通知設定">
+            通知ON
+          </button>
+          <button onclick="toggleGameModal(true)" class="px-2.5 sm:px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1 shadow-sm transition">
+            <span>🃏</span><span class="hidden sm:inline">トランプ</span>
+          </button>
+          <button onclick="toggleScreenShare()" id="btn-screen-share" class="px-2.5 sm:px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1 shadow-sm transition">
+            <span>🖥️</span><span class="hidden sm:inline">共有</span>
+          </button>
+          <button onclick="toggleVoiceCall()" id="btn-voice-call" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 transition">
+            <span>📞</span><span class="hidden sm:inline">通話参加</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 通話・マイク音量調整バー（通話参加時に表示） -->
+      <div id="voice-control-bar" class="hidden bg-emerald-50/95 dark:bg-slate-900/95 border-b border-emerald-200 dark:border-emerald-500/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-3">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
+            <span id="voice-active-room-label" class="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">ボイス通話接続中</span>
+          </div>
+          <button onclick="toggleMicMute()" id="btn-mic-mute" class="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-white transition">
+            🎙️ マイクON
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-[11px] font-bold text-slate-600 dark:text-slate-300">音量</span>
+          <input id="mic-gain-slider" type="range" min="0" max="200" value="100" oninput="updateMicGain(this.value)" class="w-24 accent-emerald-500" />
+          <span id="mic-gain-label" class="text-[11px] font-mono w-9">100%</span>
+          <button onclick="leaveVoiceCall()" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">切断</button>
+        </div>
+      </div>
+
+      <!-- 画面共有プレビューエリア -->
+      <div id="screen-share-panel" class="hidden bg-black/90 border-b border-slate-800 p-2 shrink-0">
+        <div class="flex items-center justify-between px-2 pb-1.5">
+          <span id="screen-share-label" class="text-xs font-bold text-sky-300">🖥️ 画面共有中</span>
+          <button onclick="stopScreenShare()" class="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold">閉じる</button>
+        </div>
+        <video id="screen-share-video" autoplay playsinline muted class="w-full max-h-60 object-contain rounded-xl bg-black"></video>
+      </div>
+
+      <!-- リモート音声コンテナ -->
+      <div id="remote-audio-container" class="hidden"></div>
+
+      <!-- チャットメッセージエリア -->
+      <div id="chat-messages" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+
+      <!-- 部屋ごとの入力中インジケーター -->
+      <div id="typing-indicator-bar" class="hidden px-4 py-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 bg-slate-50/90 dark:bg-slate-900/70 border-t border-slate-200/70 dark:border-slate-800/70 shrink-0 truncate"></div>
+
+      <!-- リプライ引用バー -->
+      <div id="reply-preview-bar" class="hidden px-4 py-2 bg-indigo-50 dark:bg-indigo-950/60 border-t border-indigo-200 dark:border-indigo-800 flex items-center justify-between gap-2 shrink-0">
+        <div class="min-w-0 flex-1 text-xs">
+          <span class="font-bold text-indigo-600 dark:text-indigo-300">↩️ 返信先: </span>
+          <span id="reply-preview-name" class="font-bold"></span>
+          <span id="reply-preview-text" class="text-slate-600 dark:text-slate-300 ml-1 truncate"></span>
+        </div>
+        <button onclick="cancelReply()" class="p-1 rounded-lg hover:bg-indigo-200/60 dark:hover:bg-indigo-800/60 text-xs">✕</button>
+      </div>
+
+      <!-- 入力バー -->
+      <footer class="p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        <div class="max-w-5xl mx-auto flex items-center gap-2">
+          <label for="image-file-input" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer text-base transition shrink-0" title="画像を送る（自動圧縮＆送信）">
+            📷
+          </label>
+          <input id="image-file-input" type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)" />
+          <button onclick="sendQuickStamp('👍 いいね！')" class="hidden sm:inline-flex px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold shrink-0 transition">👍</button>
+          <input id="chat-input" type="text" placeholder="メッセージを入力..." oninput="notifyTyping()" onkeydown="if(event.key==='Enter' && !event.isComposing) sendChatMessage()" class="flex-1 min-w-0 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button onclick="sendChatMessage()" class="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold shadow-sm shrink-0 transition">送信</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- ========== モーダル群 ========== -->
+
+  <!-- 部屋作成モーダル -->
+  <div id="modal-create-room" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold">＋ 新しい部屋を作成</h3>
+        <button onclick="closeModal('modal-create-room')" class="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="text-xs font-bold text-slate-500">部屋名（合言葉にもなります）</label>
+          <input id="new-room-name" type="text" placeholder="例: 放課後雑談" class="mt-1 w-full rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-500">説明（任意）</label>
+          <input id="new-room-desc" type="text" placeholder="自由に話す部屋" class="mt-1 w-full rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-500">パスコード（半角数字のみ・任意）</label>
+          <input id="new-room-pass" type="text" inputmode="numeric" oninput="this.value = sanitizeNumericPass(this.value)" placeholder="例: 1234" class="mt-1 w-full rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm font-mono" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modal-create-room')" class="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">キャンセル</button>
+        <button onclick="createRoomFromModal()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">作成して入る</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ID接続モーダル -->
+  <div id="modal-connect-peer" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold">🔗 相手のIDに直接接続・DM開始</h3>
+        <button onclick="closeModal('modal-connect-peer')" class="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">✕</button>
+      </div>
+      <p class="text-xs text-slate-500">相手のIDを入力すると、DMリストに追加して直接P2P接続を試みます。</p>
+      <input id="connect-peer-id-input" type="text" placeholder="相手のIDを貼り付け..." class="w-full rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-sm font-mono" />
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modal-connect-peer')" class="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">キャンセル</button>
+        <button onclick="connectPeerById()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">接続してDMを開く</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- プロフィールモーダル -->
+  <div id="modal-profile" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold">👤 プロフィール設定</h3>
+        <button onclick="closeModal('modal-profile')" class="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="text-xs font-bold text-slate-500">表示名</label>
+          <input id="profile-name-input" type="text" maxlength="20" class="mt-1 w-full rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-500">絵文字アイコン</label>
+          <input id="profile-emoji-input" type="text" maxlength="4" class="mt-1 w-full rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-lg" />
+        </div>
+        <div class="text-[11px] font-mono text-slate-500 bg-slate-100 dark:bg-slate-800 p-2.5 rounded-xl break-all">
+          あなたのID: <span id="profile-my-id-full"></span>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modal-profile')" class="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">閉じる</button>
+        <button onclick="saveProfile()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 管理者モーダル -->
+  <div id="modal-admin" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-lg w-full p-5 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold">🛡️ 管理者パネル</h3>
+        <button onclick="closeModal('modal-admin')" class="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="text-xs font-bold text-slate-500">全体お知らせ（全員の画面上部に同期表示）</label>
+          <div class="flex gap-2 mt-1">
+            <input id="admin-announce-input" type="text" placeholder="お知らせを入力..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm" />
+            <button onclick="broadcastAdminAnnouncement()" class="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0">送信</button>
+          </div>
+        </div>
+        <div>
+          <div class="text-xs font-bold text-slate-500 mb-1.5">メンバー一覧（BAN / 解除）</div>
+          <div id="admin-user-list" class="space-y-1.5 max-h-48 overflow-y-auto"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- トランプゲームモーダル（大富豪：階段・スート縛り・CPU AI対応） -->
+  <div id="modal-game" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-4xl w-full p-3 sm:p-5 shadow-2xl flex flex-col max-h-[94dvh] gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-xl">🃏</span>
+          <h3 class="text-sm sm:text-base font-extrabold text-white truncate">大富豪（階段・スート縛り・戦略CPU対応）</h3>
+          <span id="df-lock-badge" class="hidden px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400 text-amber-300 text-[11px] font-bold"></span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button onclick="startDaifugoVsCpu()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">CPU対戦開始</button>
+          <button onclick="toggleGameModal(false)" class="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs">✕</button>
+        </div>
+      </div>
+
+      <!-- フェルト卓 -->
+      <div class="felt-table rounded-2xl p-3 sm:p-5 flex-1 flex flex-col justify-between min-h-[300px] overflow-y-auto gap-3">
+        <!-- 相手プレイヤー情報 -->
+        <div id="df-opponents-row" class="flex flex-wrap items-center justify-center gap-2"></div>
+
+        <!-- 場札エリア -->
+        <div class="flex flex-col items-center justify-center gap-2 my-2">
+          <div id="df-status-text" class="text-xs sm:text-sm font-bold text-emerald-100 bg-black/30 px-4 py-1.5 rounded-full text-center">
+            「CPU対戦開始」を押してゲームを始めましょう！
+          </div>
+          <div id="df-table-cards" class="flex items-center justify-center gap-1.5 min-h-[82px]"></div>
+        </div>
+
+        <!-- 自分の手札 -->
+        <div class="space-y-2">
+          <div id="df-my-hand" class="flex flex-wrap items-end justify-center gap-1 sm:gap-1.5 min-h-[86px]"></div>
+          <div class="flex items-center justify-center gap-2 pt-1">
+            <button onclick="playSelectedDaifugoCards()" class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm shadow-lg transition">出す</button>
+            <button onclick="passDaifugoTurn()" class="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs sm:text-sm transition">パス</button>
+            <button onclick="clearSelectedDaifugoCards()" class="px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 text-slate-200 font-bold text-xs transition">選択解除</button>
+          </div>
+        </div>
+      </div>
+      <p class="text-[11px] text-slate-400 text-center">
+        ※同じマークで3枚以上の連番（7-8-9、J-Q-K、Q-K-A、K-A-2 など）の「階段」や、同マーク連続による「スート縛り」に対応！
+      </p>
+    </div>
+  </div>
+
+  <!-- ========== アプリケーションロジック ========== -->
+  <script>
+    // グローバルユーティリティ（HTMLインラインイベントから参照されるもの）
+    window.sanitizeNumericPass = (val) => String(val || '').replace(/[^0-9]/g, '');
+
+    window.toggleSidebar = (open) => {
+      const sb = document.getElementById('sidebar');
+      const bd = document.getElementById('sidebar-backdrop');
+      if (!sb || !bd) return;
+      if (open) {
+        sb.classList.remove('-translate-x-full');
+        bd.classList.remove('hidden');
+      } else {
+        sb.classList.add('-translate-x-full');
+        bd.classList.add('hidden');
+      }
+    };
+
+    window.closeModal = (id) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.add('hidden');
+    };
+
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove('hidden');
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function showToast(text, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      const colors = {
+        info: 'bg-slate-800 text-white border-slate-700',
+        success: 'bg-emerald-600 text-white border-emerald-500',
+        warn: 'bg-amber-600 text-white border-amber-500',
+        error: 'bg-rose-600 text-white border-rose-500'
+      };
+      el.className = `pointer-events-auto px-3.5 py-2.5 rounded-2xl border shadow-xl text-xs font-bold transition-all ${colors[type] || colors.info}`;
+      el.textContent = text;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 250);
+      }, 2800);
+    }
+
+    // ==========================================
+    // 1. ストレージ・テーマ・プロフィール
+    // ==========================================
+    function load6x(key, fallback) {
+      try {
+        const raw = localStorage.getItem('p2phub_' + key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch (e) {
+        return fallback;
+      }
+    }
+    function save6x(key, val) {
+      try {
+        localStorage.setItem('p2phub_' + key, JSON.stringify(val));
+      } catch (e) {}
+    }
+
+    // タブ固有のID（ローカルP2P同一ブラウザテストで衝突しないようにする）
+    let myId = '';
+    try {
+      myId = sessionStorage.getItem('p2phub_tab_uid');
+      if (!myId) {
+        myId = 'u_' + Math.random().toString(36).slice(2, 10);
+        sessionStorage.setItem('p2phub_tab_uid', myId);
+      }
+    } catch (e) {
+      myId = 'u_' + Math.random().toString(36).slice(2, 10);
+    }
+
+    let myName = load6x('my_name', 'ゲスト_' + myId.slice(-4));
+    let myEmoji = load6x('my_emoji', '😎');
+    let myAvatarImg = load6x('my_avatar_img', '');
+    let connMode = load6x('conn_mode', 'hybrid');
+
+    function applyTheme() {
+      const dark = load6x('theme_dark', true);
+      document.documentElement.classList.toggle('dark', !!dark);
+    }
+    window.toggleTheme = () => {
+      const next = !document.documentElement.classList.contains('dark');
+      save6x('theme_dark', next);
+      applyTheme();
+    };
+    applyTheme();
+
+    function renderAvatarHtml(emoji, img) {
+      if (img) return `<img src="${escapeHtml(img)}" class="w-full h-full object-cover" alt="" />`;
+      return escapeHtml(emoji || '👤');
+    }
+
+    function updateMyProfileUI() {
+      const nameEl = document.getElementById('my-name-label');
+      const idEl = document.getElementById('my-id-label');
+      const box = document.getElementById('my-avatar-box');
+      if (nameEl) nameEl.textContent = myName;
+      if (idEl) idEl.textContent = 'ID: ' + myId;
+      if (box) box.innerHTML = renderAvatarHtml(myEmoji, myAvatarImg);
+    }
+
+    window.openProfileModal = () => {
+      document.getElementById('profile-name-input').value = myName;
+      document.getElementById('profile-emoji-input').value = myEmoji;
+      document.getElementById('profile-my-id-full').textContent = myId;
+      openModal('modal-profile');
+    };
+
+    window.saveProfile = () => {
+      const n = document.getElementById('profile-name-input').value.trim();
+      const e = document.getElementById('profile-emoji-input').value.trim();
+      if (n) myName = n;
+      if (e) myEmoji = e;
+      save6x('my_name', myName);
+      save6x('my_emoji', myEmoji);
+      updateMyProfileUI();
+      closeModal('modal-profile');
+      broadcastHello();
+      showToast('プロフィールを保存しました', 'success');
+    };
+
+    window.copyMyId = () => copyTargetPeerId(myId);
+
+    window.copyTargetPeerId = (uid) => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = uid;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast('IDをコピーしました: ' + uid, 'success');
+      } catch (e) {
+        showToast('コピーに失敗しました', 'error');
+      }
+    };
+
+    // ==========================================
+    // 1.5 通知機能（デスクトップ通知・着信音・タブ未読バッジ・部屋ごとミュート）
+    // ==========================================
+    let isNotifEnabled = load6x('notif_enabled', true);
+    const mutedRoomIds = new Set(load6x('muted_room_ids', []));
+    const basePageTitle = document.title;
+
+    function isRoomNotifMuted(rid) {
+      return mutedRoomIds.has(rid);
+    }
+
+    function applyGlobalNotifButtonUI() {
+      const btn = document.getElementById('btn-global-notif-toggle');
+      if (!btn) return;
+      btn.textContent = isNotifEnabled ? '通知ON' : '通知OFF';
+    }
+
+    function applyCurrentRoomNotifButtonUI() {
+      const btn = document.getElementById('btn-room-notif-toggle');
+      if (!btn) return;
+      const muted = isRoomNotifMuted(currentRoomId);
+      if (muted) {
+        btn.textContent = '🔕';
+        btn.className = 'p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-400 text-sm transition';
+        btn.title = 'この部屋の通知: OFF（クリックでON）';
+      } else {
+        btn.textContent = '🔔';
+        btn.className = 'p-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 text-sm transition';
+        btn.title = 'この部屋の通知: ON（クリックでOFF）';
+      }
+    }
+
+    window.toggleGlobalNotification = async () => {
+      isNotifEnabled = !isNotifEnabled;
+      save6x('notif_enabled', isNotifEnabled);
+      applyGlobalNotifButtonUI();
+      if (isNotifEnabled && 'Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (e) {}
+      }
+      showToast(isNotifEnabled ? '🔔 全体通知をONにしました' : '🔕 全体通知をOFFにしました', 'info');
+    };
+
+    window.toggleRoomNotification = (ev, rid) => {
+      if (ev) ev.stopPropagation();
+      if (!rid) return;
+      if (mutedRoomIds.has(rid)) {
+        mutedRoomIds.delete(rid);
+        showToast('🔔 この部屋の通知をONにしました', 'success');
+      } else {
+        mutedRoomIds.add(rid);
+        showToast('🔕 この部屋の通知をOFFにしました', 'info');
+      }
+      save6x('muted_room_ids', Array.from(mutedRoomIds));
+      applyCurrentRoomNotifButtonUI();
+      renderRoomList();
+      renderDmList();
+    };
+
+    window.toggleCurrentRoomNotification = () => {
+      window.toggleRoomNotification(null, currentRoomId);
+    };
+
+    function playNotifyChime() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, ctx.currentTime);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.2);
+      } catch (e) {}
+    }
+
+    function updateTabUnreadTitle() {
+      const n = unreadRooms.size;
+      document.title = n > 0 ? `(${n}) ${basePageTitle}` : basePageTitle;
+    }
+
+    function notifyIncomingMessage(rid, msg) {
+      if (!isNotifEnabled || isRoomNotifMuted(rid) || !msg || msg.senderId === myId) return;
+      const isCurrentAndVisible = (rid === currentRoomId) && !document.hidden;
+      if (isCurrentAndVisible) return;
+
+      playNotifyChime();
+      const preview = msg.image ? '[画像]' : (msg.text || '新着メッセージ');
+      if (rid !== currentRoomId) {
+        showToast(`💬 ${msg.senderName || '新着'}: ${preview}`, 'info');
+      }
+      if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(`${msg.senderName || 'P2P Connect Hub'}`, {
+            body: preview,
+            silent: true
+          });
+        } catch (e) {}
+      }
+    }
+
+    // ==========================================
+    // 2. 部屋・DM・メンバー・チャット状態
+    // ==========================================
+    const roomsMap = new Map();
+    roomsMap.set('lobby', { id: 'lobby', name: 'ロビー', desc: 'みんなが集まるメインチャット', pass: '' });
+
+    const mutualDmPeers = new Map();
+    const knownPeers = new Map();
+    const unreadRooms = new Set();
+    const chatStore = new Map();
+    const readReceiptsByRoom = new Map();
+    const typingUsersByRoom = new Map(); // rid -> Map(uid -> { name, expiresAt })
+    let lastTypingSentAt = 0;
+    let typingCleanupTimer = null;
+    const hiddenRoomIds = new Set(load6x('hidden_room_ids', []));
+    const bannedUserIds = new Set(load6x('banned_user_ids', []));
+    let adminAnnouncement = load6x('admin_announcement', '');
+
+    let currentRoomId = 'lobby';
+    let replyDraft = null;
+
+    function makeDmRoomId(a, b) {
+      return 'dm_' + [a, b].sort().join('_');
+    }
+
+    function getRoomDisplayName(rid) {
+      if (!rid) return '';
+      if (rid.startsWith('dm_')) {
+        const targetUid = rid.replace(/^dm_/, '').split('_').find(u => u !== myId) || '';
+        const peer = mutualDmPeers.get(targetUid) || knownPeers.get(targetUid);
+        return `DM: ${peer?.name || targetUid}`;
+      }
+      return `# ${roomsMap.get(rid)?.name || rid}`;
+    }
+
+    function applyAdminUI() {
+      const bar = document.getElementById('admin-announcement-bar');
+      const txt = document.getElementById('admin-announcement-text');
+      if (bar && txt) {
+        if (adminAnnouncement) {
+          txt.textContent = '📢 管理者お知らせ: ' + adminAnnouncement;
+          bar.classList.remove('hidden');
+        } else {
+          bar.classList.add('hidden');
+        }
+      }
+      const isBanned = bannedUserIds.has(myId);
+      const banner = document.getElementById('ban-banner');
+      if (banner) {
+        banner.classList.toggle('hidden', !isBanned);
+        const r = document.getElementById('ban-reason-text');
+        if (r) r.textContent = '対象ID: ' + myId;
+      }
+    }
+
+    window.openAdminModal = () => {
+      document.getElementById('admin-announce-input').value = adminAnnouncement;
+      renderAdminUserList();
+      openModal('modal-admin');
+    };
+
+    window.broadcastAdminAnnouncement = () => {
+      adminAnnouncement = document.getElementById('admin-announce-input').value.trim();
+      save6x('admin_announcement', adminAnnouncement);
+      applyAdminUI();
+      broadcastPacket({ type: 'admin_sync', announcement: adminAnnouncement, banned: Array.from(bannedUserIds) }, 'lobby');
+      showToast('お知らせを全員に反映しました', 'success');
+    };
+
+    window.toggleBanUser = (uid) => {
+      if (!uid || uid === myId) return;
+      if (bannedUserIds.has(uid)) {
+        bannedUserIds.delete(uid);
+        showToast('BANを解除しました: ' + uid, 'success');
+      } else {
+        bannedUserIds.add(uid);
+        showToast('ユーザーをBANしました: ' + uid, 'warn');
+      }
+      save6x('banned_user_ids', Array.from(bannedUserIds));
+      renderAdminUserList();
+      broadcastPacket({ type: 'admin_sync', announcement: adminAnnouncement, banned: Array.from(bannedUserIds) }, 'lobby');
+    };
+
+    function renderAdminUserList() {
+      const box = document.getElementById('admin-user-list');
+      if (!box) return;
+      const peers = Array.from(knownPeers.values());
+      if (peers.length === 0) {
+        box.innerHTML = '<div class="text-xs text-slate-400 p-2">他のオンラインメンバーはいません</div>';
+        return;
+      }
+      box.innerHTML = peers.map(p => {
+        const isB = bannedUserIds.has(p.uid);
+        return `
+          <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-100 dark:bg-slate-800">
+            <div class="min-w-0">
+              <div class="text-xs font-bold truncate">${escapeHtml(p.name || p.uid)}</div>
+              <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(p.uid)}</div>
+            </div>
+            <button onclick="toggleBanUser('${escapeHtml(p.uid)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${isB ? 'bg-emerald-600' : 'bg-rose-600'}">
+              ${isB ? 'BAN解除' : 'BAN'}
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderRoomList() {
+      const box = document.getElementById('room-list');
+      if (!box) return;
+      const list = Array.from(roomsMap.values()).filter(r => !hiddenRoomIds.has(r.id) || r.id === 'lobby');
+      box.innerHTML = list.map(room => {
+        const isActive = currentRoomId === room.id;
+        const hasUnread = unreadRooms.has(room.id);
+        return `
+          <div onclick="switchRoom('${escapeHtml(room.id)}')" class="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl cursor-pointer transition ${isActive ? 'bg-indigo-600 text-white shadow-sm' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-xs font-bold truncate"># ${escapeHtml(room.name)}</span>
+              ${hasUnread ? '<span class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>' : ''}
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="toggleRoomNotification(event, '${escapeHtml(room.id)}')" class="px-1 py-0.5 rounded-lg ${isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200 dark:hover:bg-slate-700'} text-[11px] transition" title="${isRoomNotifMuted(room.id) ? '通知OFF（クリックでON）' : '通知ON（クリックでOFF）'}">
+                ${isRoomNotifMuted(room.id) ? '🔕' : '🔔'}
+              </button>
+              ${room.id !== 'lobby' ? `
+                <button type="button" onclick="hideRoomItem(event, '${escapeHtml(room.id)}')" class="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 px-1.5 py-0.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-white transition" title="部屋を非表示にする">
+                  🙈
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.hideRoomItem = (ev, rid) => {
+      if (ev) ev.stopPropagation();
+      hiddenRoomIds.add(rid);
+      save6x('hidden_room_ids', Array.from(hiddenRoomIds));
+      if (currentRoomId === rid) switchRoom('lobby');
+      else renderRoomList();
+    };
+
+    function renderDmList() {
+      const box = document.getElementById('dm-list');
+      if (!box) return;
+      const peers = Array.from(mutualDmPeers.values());
+      if (peers.length === 0) {
+        box.innerHTML = '<div class="text-[11px] text-slate-400 px-2 py-1">まだDM相手がいません</div>';
+        return;
+      }
+      box.innerHTML = peers.map(peer => {
+        const dmRid = makeDmRoomId(myId, peer.uid);
+        const isActive = currentRoomId === dmRid;
+        const hasUnread = unreadRooms.has(dmRid);
+        return `
+          <div onclick="switchRoom('${escapeHtml(dmRid)}')" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition ${isActive ? 'bg-indigo-600 text-white shadow-sm' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-sm shrink-0">${escapeHtml(peer.emoji || '👤')}</span>
+              <span class="text-xs font-bold truncate">${escapeHtml(peer.name || peer.uid)}</span>
+              ${hasUnread ? '<span class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>' : ''}
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="toggleRoomNotification(event, '${escapeHtml(dmRid)}')" class="px-1 py-0.5 rounded-lg ${isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200 dark:hover:bg-slate-700'} text-[11px] transition" title="${isRoomNotifMuted(dmRid) ? '通知OFF（クリックでON）' : '通知ON（クリックでOFF）'}">
+                ${isRoomNotifMuted(dmRid) ? '🔕' : '🔔'}
+              </button>
+              <button type="button" onclick="event.stopPropagation(); copyTargetPeerId('${escapeHtml(peer.uid)}')" class="px-1.5 py-0.5 rounded-lg ${isActive ? 'bg-white/20 hover:bg-white/30 text-white' : 'bg-slate-200/80 dark:bg-slate-700 hover:bg-slate-300 text-slate-700 dark:text-slate-200'} text-[10px] font-bold transition" title="IDをコピー">
+                コピー
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderOnlineMembers() {
+      const box = document.getElementById('online-members-list');
+      const cnt = document.getElementById('online-count');
+      const list = Array.from(knownPeers.values());
+      if (cnt) cnt.textContent = list.length;
+      if (!box) return;
+      if (list.length === 0) {
+        box.innerHTML = '<div class="text-[11px] text-slate-400 px-2">他のメンバーを待機中...</div>';
+        return;
+      }
+      box.innerHTML = list.map(p => `
+        <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-sm">${escapeHtml(p.emoji || '👤')}</span>
+            <div class="min-w-0">
+              <div class="text-xs font-bold truncate">${escapeHtml(p.name || p.uid)}</div>
+              <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(p.uid)}</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            <button onclick="copyTargetPeerId('${escapeHtml(p.uid)}')" class="px-1.5 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-[10px] font-bold">ID</button>
+            <button onclick="startDmWithPeer('${escapeHtml(p.uid)}', '${escapeHtml(p.name || p.uid)}', '${escapeHtml(p.emoji || '👤')}')" class="px-1.5 py-0.5 rounded-lg bg-indigo-600 text-white text-[10px] font-bold">DM</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    window.startDmWithPeer = (uid, name, emoji) => {
+      if (!uid || uid === myId) return;
+      mutualDmPeers.set(uid, { uid, name: name || uid, emoji: emoji || '👤' });
+      const dmRid = makeDmRoomId(myId, uid);
+      ensureTopicSubscribed(`p2p_connect_hub_v1/room/${dmRid}`);
+      renderDmList();
+      switchRoom(dmRid);
+    };
+
+    window.openCreateRoomModal = () => openModal('modal-create-room');
+    window.createRoomFromModal = () => {
+      const name = document.getElementById('new-room-name').value.trim();
+      if (!name) {
+        showToast('部屋名を入力してください', 'warn');
+        return;
+      }
+      const desc = document.getElementById('new-room-desc').value.trim() || 'カスタムルーム';
+      const pass = sanitizeNumericPass(document.getElementById('new-room-pass').value);
+      const rid = 'r_' + name.toLowerCase().replace(/[^a-z0-9ぁ-んァ-ヶー一-龠]/g, '_');
+      roomsMap.set(rid, { id: rid, name, desc, pass });
+      hiddenRoomIds.delete(rid);
+      closeModal('modal-create-room');
+      switchRoom(rid);
+      broadcastHello();
+    };
+
+    window.quickJoinRoom = () => {
+      const inp = document.getElementById('quick-room-input');
+      const name = inp.value.trim();
+      if (!name) return;
+      inp.value = '';
+      const rid = 'r_' + name.toLowerCase().replace(/[^a-z0-9ぁ-んァ-ヶー一-龠]/g, '_');
+      if (!roomsMap.has(rid)) {
+        roomsMap.set(rid, { id: rid, name, desc: '合言葉ルーム', pass: '' });
+      }
+      hiddenRoomIds.delete(rid);
+      switchRoom(rid);
+      showToast(`「${name}」に入室しました`, 'success');
+    };
+
+    window.openConnectPeerModal = () => openModal('modal-connect-peer');
+    window.connectPeerById = () => {
+      const uid = document.getElementById('connect-peer-id-input').value.trim();
+      if (!uid || uid === myId) {
+        showToast('有効な相手のIDを入力してください', 'warn');
+        return;
+      }
+      closeModal('modal-connect-peer');
+      startDmWithPeer(uid, uid, '👤');
+    };
+
+    function switchRoom(rid) {
+      currentRoomId = rid;
+      unreadRooms.delete(rid);
+      updateTabUnreadTitle();
+      cancelReply();
+      ensureTopicSubscribed(`p2p_connect_hub_v1/room/${rid}`);
+      applyCurrentRoomNotifButtonUI();
+      renderRoomList();
+      renderDmList();
+      renderCurrentRoomView();
+      renderTypingIndicator();
+      renderOnlineMembers();
+      sendReadReceiptForRoom(rid);
+      broadcastHello();
+      if (!rid.startsWith('dm_')) {
+        syncRoomRendezvous443(rid);
+      }
+      toggleSidebar(false);
+    }
+
+    function renderCurrentRoomView() {
+      const titleEl = document.getElementById('current-room-title');
+      const subEl = document.getElementById('current-room-subtitle');
+      if (titleEl) titleEl.textContent = getRoomDisplayName(currentRoomId);
+      if (subEl) {
+        if (currentRoomId.startsWith('dm_')) {
+          subEl.textContent = '1対1のダイレクトメッセージ';
+        } else {
+          subEl.textContent = roomsMap.get(currentRoomId)?.desc || 'カスタムルーム';
+        }
+      }
+      const box = document.getElementById('chat-messages');
+      if (!box) return;
+      const list = chatStore.get(currentRoomId) || [];
+      if (list.length === 0) {
+        box.innerHTML = `<div class="h-full flex flex-col items-center justify-center text-slate-400 text-xs gap-1">
+          <div class="text-3xl mb-1">💬</div>
+          <div>まだメッセージがありません。最初のひとことを送ってみましょう！</div>
+        </div>`;
+        return;
+      }
+      box.innerHTML = '';
+      list.forEach(m => appendMessageElement(m));
+      box.scrollTop = box.scrollHeight;
+    }
+
+    // 既読管理
+    function recordReadReceipt(rid, msgId, readerUid) {
+      if (!rid || !msgId || !readerUid || readerUid === myId) return;
+      if (!readReceiptsByRoom.has(rid)) readReceiptsByRoom.set(rid, new Map());
+      const roomMap = readReceiptsByRoom.get(rid);
+      if (!roomMap.has(msgId)) roomMap.set(msgId, new Set());
+      roomMap.get(msgId).add(readerUid);
+      if (rid === currentRoomId) {
+        updateReadReceiptBadge(rid, msgId);
+      }
+    }
+
+    function getReadReceiptLabel(rid, msgId) {
+      const set = readReceiptsByRoom.get(rid)?.get(msgId);
+      if (!set || set.size === 0) return '';
+      if (rid.startsWith('dm_')) return '既読';
+      return set.size > 1 ? `既読 ${set.size}` : '既読';
+    }
+
+    function updateReadReceiptBadge(rid, msgId) {
+      const el = document.getElementById('read-receipt-' + msgId);
+      if (!el) return;
+      const label = getReadReceiptLabel(rid, msgId);
+      el.textContent = label;
+      if (label) el.classList.remove('hidden');
+      else el.classList.add('hidden');
+    }
+
+    function sendReadReceiptForRoom(rid) {
+      if (!rid || document.hidden) return;
+      const msgs = chatStore.get(rid) || [];
+      const msgIds = msgs
+        .filter(m => m && m.msgId && m.senderId !== myId)
+        .slice(-40)
+        .map(m => m.msgId);
+      if (msgIds.length === 0) return;
+      broadcastPacket({
+        type: 'read_receipt',
+        msgIds
+      }, rid);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        sendReadReceiptForRoom(currentRoomId);
+      }
+    });
+
+    // リプライ
+    window.startReply = (msgId, senderName, text) => {
+      replyDraft = { msgId, senderName, text: text || '[画像]' };
+      document.getElementById('reply-preview-name').textContent = senderName;
+      document.getElementById('reply-preview-text').textContent = replyDraft.text;
+      document.getElementById('reply-preview-bar').classList.remove('hidden');
+      document.getElementById('chat-input').focus();
+    };
+
+    window.cancelReply = () => {
+      replyDraft = null;
+      const bar = document.getElementById('reply-preview-bar');
+      if (bar) bar.classList.add('hidden');
+    };
+
+    window.jumpToMessage = (msgId) => {
+      const el = document.getElementById('msg-' + msgId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('msg-highlight');
+      void el.offsetWidth;
+      el.classList.add('msg-highlight');
+    };
+
+    function pushChatMessage(rid, msg) {
+      if (!chatStore.has(rid)) chatStore.set(rid, []);
+      const list = chatStore.get(rid);
+      if (msg.msgId && list.some(x => x.msgId === msg.msgId)) return;
+      list.push(msg);
+
+      if (rid === currentRoomId) {
+        const msgBox = document.getElementById('chat-messages');
+        if (msgBox && list.length === 1) msgBox.innerHTML = '';
+        appendMessageElement(msg);
+        if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+        if (!document.hidden && msg.senderId !== myId && msg.msgId) {
+          broadcastPacket({ type: 'read_receipt', msgIds: [msg.msgId] }, rid);
+        }
+      } else {
+        unreadRooms.add(rid);
+        updateTabUnreadTitle();
+        renderRoomList();
+        renderDmList();
+      }
+      notifyIncomingMessage(rid, msg);
+    }
+
+    function appendMessageElement(m) {
+      const box = document.getElementById('chat-messages');
+      if (!box) return;
+      const isMe = m.senderId === myId;
+      const wrap = document.createElement('div');
+      wrap.id = 'msg-' + (m.msgId || '');
+      wrap.className = `flex items-start gap-2.5 ${isMe ? 'flex-row-reverse' : ''}`;
+
+      const timeStr = m.ts ? new Date(m.ts).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : '';
+      const replyQuoteHtml = m.replyTo ? `
+        <div onclick="jumpToMessage('${escapeHtml(m.replyTo.msgId)}')" class="cursor-pointer mb-1 px-2.5 py-1 rounded-xl bg-black/10 dark:bg-white/10 border-l-2 border-indigo-400 text-[11px] opacity-90 hover:opacity-100 max-w-full truncate">
+          <span class="font-bold">↩️ ${escapeHtml(m.replyTo.senderName)}:</span> ${escapeHtml(m.replyTo.text)}
+        </div>
+      ` : '';
+
+      const imgHtml = m.image ? `<img src="${escapeHtml(m.image)}" class="max-w-full max-h-72 rounded-xl mt-1 border border-black/10" alt="送信画像" />` : '';
+      const textHtml = m.text ? `<div class="whitespace-pre-wrap break-words text-sm leading-relaxed">${escapeHtml(m.text)}</div>` : '';
+
+      const bodyHtml = `
+        <div ondblclick="startReply('${escapeHtml(m.msgId || '')}', '${escapeHtml(m.senderName || 'ゲスト')}', '${escapeHtml((m.text || '').slice(0, 40))}')" class="px-3.5 py-2.5 rounded-2xl shadow-sm ${isMe ? 'bg-indigo-600 text-white rounded-tr-sm' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-tl-sm'}">
+          ${replyQuoteHtml}
+          ${textHtml}
+          ${imgHtml}
+        </div>
+      `;
+
+      const replyBtnHtml = `<button onclick="startReply('${escapeHtml(m.msgId || '')}', '${escapeHtml(m.senderName || 'ゲスト')}', '${escapeHtml((m.text || '').slice(0, 40))}')" class="text-[10px] text-slate-400 hover:text-indigo-500 transition">↩️返信</button>`;
+
+      const readLabel = isMe && m.msgId ? getReadReceiptLabel(currentRoomId, m.msgId) : '';
+      const readReceiptHtml = (isMe && m.msgId)
+        ? `<span id="read-receipt-${escapeHtml(m.msgId)}" class="${readLabel ? '' : 'hidden'} text-[10px] font-bold text-indigo-500 dark:text-indigo-400 shrink-0">${escapeHtml(readLabel)}</span>`
+        : '';
+
+      wrap.innerHTML = `
+        <div class="w-9 h-9 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-lg overflow-hidden shrink-0 shadow-sm">
+          ${renderAvatarHtml(m.senderEmoji, m.senderAvatarImg)}
+        </div>
+        <div class="max-w-[78%] sm:max-w-lg ${isMe ? 'items-end' : 'items-start'} flex flex-col">
+          <div class="flex items-center gap-2 mb-1 px-1 ${isMe ? 'flex-row-reverse' : ''}">
+            <span class="text-xs font-bold text-slate-600 dark:text-slate-300">${escapeHtml(m.senderName || 'ゲスト')}</span>
+            <span class="text-[10px] text-slate-400">${timeStr}</span>
+            ${readReceiptHtml}
+            ${replyBtnHtml}
+          </div>
+          ${bodyHtml}
+        </div>
+      `;
+      box.appendChild(wrap);
+    }
+
+    window.sendChatMessage = () => {
+      if (bannedUserIds.has(myId)) {
+        showToast('BANされているため送信できません', 'error');
+        return;
+      }
+      const inp = document.getElementById('chat-input');
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = '';
+      const msg = {
+        msgId: 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        senderId: myId,
+        senderName: myName,
+        senderEmoji: myEmoji,
+        senderAvatarImg: myAvatarImg,
+        text,
+        ts: Date.now(),
+        replyTo: replyDraft ? { ...replyDraft } : null
+      };
+      cancelReply();
+      clearTypingUser(currentRoomId, myId);
+      broadcastPacket({ type: 'typing_stop' }, currentRoomId);
+      pushChatMessage(currentRoomId, msg);
+      broadcastPacket({ type: 'chat', msg }, currentRoomId);
+    };
+
+    window.notifyTyping = () => {
+      if (bannedUserIds.has(myId)) return;
+      const inp = document.getElementById('chat-input');
+      if (!inp || !inp.value.trim()) {
+        broadcastPacket({ type: 'typing_stop' }, currentRoomId);
+        return;
+      }
+      const now = Date.now();
+      if (now - lastTypingSentAt < 1200) return;
+      lastTypingSentAt = now;
+      broadcastPacket({ type: 'typing', name: myName }, currentRoomId);
+    };
+
+    function recordTypingUser(rid, uid, name) {
+      if (!rid || !uid || uid === myId) return;
+      if (!typingUsersByRoom.has(rid)) typingUsersByRoom.set(rid, new Map());
+      typingUsersByRoom.get(rid).set(uid, { name: name || uid, expiresAt: Date.now() + 3500 });
+      if (rid === currentRoomId) renderTypingIndicator();
+      if (!typingCleanupTimer) {
+        typingCleanupTimer = setInterval(() => {
+          const now = Date.now();
+          let anyLeft = false;
+          typingUsersByRoom.forEach((m, r) => {
+            m.forEach((v, u) => {
+              if (v.expiresAt <= now) m.delete(u);
+            });
+            if (m.size > 0) anyLeft = true;
+            if (r === currentRoomId) renderTypingIndicator();
+          });
+          if (!anyLeft) {
+            clearInterval(typingCleanupTimer);
+            typingCleanupTimer = null;
+          }
+        }, 1000);
+      }
+    }
+
+    function clearTypingUser(rid, uid) {
+      const m = typingUsersByRoom.get(rid);
+      if (m) {
+        m.delete(uid);
+        if (rid === currentRoomId) renderTypingIndicator();
+      }
+    }
+
+    function renderTypingIndicator() {
+      const bar = document.getElementById('typing-indicator-bar');
+      if (!bar) return;
+      const m = typingUsersByRoom.get(currentRoomId);
+      if (!m || m.size === 0) {
+        bar.classList.add('hidden');
+        bar.textContent = '';
+        return;
+      }
+      const now = Date.now();
+      const names = [];
+      m.forEach((v) => {
+        if (v.expiresAt > now) names.push(v.name);
+      });
+      if (names.length === 0) {
+        bar.classList.add('hidden');
+        bar.textContent = '';
+        return;
+      }
+      bar.textContent = `✍️ ${names.join('、')} が入力中...`;
+      bar.classList.remove('hidden');
+    }
+
+    window.sendQuickStamp = (text) => {
+      const inp = document.getElementById('chat-input');
+      inp.value = text;
+      sendChatMessage();
+    };
+
+    window.handleImageUpload = (ev) => {
+      const file = ev.target.files?.[0];
+      ev.target.value = '';
+      if (!file) return;
+      if (bannedUserIds.has(myId)) {
+        showToast('BANされているため画像を送信できません', 'error');
+        return;
+      }
+      if (!file.type.startsWith('image/')) {
+        showToast('画像ファイルを選択してください', 'warn');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => showToast('画像の読み込みに失敗しました', 'error');
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onerror = () => showToast('画像の解析に失敗しました', 'error');
+        img.onload = () => {
+          try {
+            const maxW = 480;
+            const scale = Math.min(1, maxW / (img.width || maxW));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+            const msg = {
+              msgId: 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+              senderId: myId,
+              senderName: myName,
+              senderEmoji: myEmoji,
+              senderAvatarImg: myAvatarImg,
+              text: '',
+              image: dataUrl,
+              ts: Date.now(),
+              replyTo: replyDraft ? { ...replyDraft } : null
+            };
+            cancelReply();
+            pushChatMessage(currentRoomId, msg);
+            broadcastPacket({ type: 'chat', msg }, currentRoomId);
+            showToast('画像を送信しました', 'success');
+          } catch (err) {
+            showToast('画像の圧縮・送信に失敗しました', 'error');
+          }
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    // ==========================================
+    // 3. 通話（1部屋排他制限）＆ 画面共有
+    // ==========================================
+    let processedMicStream = null;
+    let micGainNode = null;
+    let micGainPercent = 100;
+    let isMicMuted = false;
+    let inVoiceCall = false;
+    let activeVoiceRoomId = '';
+    let screenStream = null;
+    const activeMediaCalls = new Map();
+
+    async function prepareProcessedMicStream() {
+      const raw = await navigator.mediaDevices.getUserMedia({ audio: true });
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = ctx.createMediaStreamSource(raw);
+        micGainNode = ctx.createGain();
+        micGainNode.gain.value = micGainPercent / 100;
+        const dest = ctx.createMediaStreamDestination();
+        src.connect(micGainNode);
+        micGainNode.connect(dest);
+        processedMicStream = dest.stream;
+        return processedMicStream;
+      } catch (e) {
+        processedMicStream = raw;
+        return raw;
+      }
+    }
+
+    window.updateMicGain = (val) => {
+      micGainPercent = Number(val);
+      const lbl = document.getElementById('mic-gain-label');
+      if (lbl) lbl.textContent = micGainPercent + '%';
+      if (micGainNode) micGainNode.gain.value = isMicMuted ? 0 : micGainPercent / 100;
+    };
+
+    window.toggleMicMute = () => {
+      isMicMuted = !isMicMuted;
+      const btn = document.getElementById('btn-mic-mute');
+      if (btn) btn.textContent = isMicMuted ? '🔇 ミュート中' : '🎙️ マイクON';
+      updateMicGain(micGainPercent);
+    };
+
+    function attachRemoteMediaCall(call, uid, kind) {
+      if (!call) return;
+      activeMediaCalls.set(uid + '_' + kind, call);
+      call.on('stream', (remoteStream) => {
+        if (kind === 'screen') {
+          const panel = document.getElementById('screen-share-panel');
+          const video = document.getElementById('screen-share-video');
+          if (panel && video) {
+            video.srcObject = remoteStream;
+            panel.classList.remove('hidden');
+          }
+        } else {
+          const box = document.getElementById('remote-audio-container');
+          if (!box) return;
+          let audio = document.getElementById('audio-' + uid);
+          if (!audio) {
+            audio = document.createElement('audio');
+            audio.id = 'audio-' + uid;
+            audio.autoplay = true;
+            box.appendChild(audio);
+          }
+          audio.srcObject = remoteStream;
+        }
+      });
+    }
+
+    window.toggleVoiceCall = async () => {
+      if (bannedUserIds.has(myId)) {
+        showToast('BANされているため通話できません', 'error');
+        return;
+      }
+      if (inVoiceCall) {
+        if (activeVoiceRoomId && activeVoiceRoomId !== currentRoomId) {
+          showToast(`📞 すでに「${getRoomDisplayName(activeVoiceRoomId)}」のボイチャに参加中です。先に切断してください`, 'warn');
+          return;
+        }
+        leaveVoiceCall();
+        return;
+      }
+      try {
+        const stream = await prepareProcessedMicStream();
+        inVoiceCall = true;
+        activeVoiceRoomId = currentRoomId;
+        document.getElementById('voice-control-bar').classList.remove('hidden');
+        const roomLabelEl = document.getElementById('voice-active-room-label');
+        if (roomLabelEl) {
+          roomLabelEl.textContent = `ボイス通話接続中（${getRoomDisplayName(activeVoiceRoomId)}）`;
+        }
+        document.getElementById('btn-voice-call').classList.replace('bg-emerald-600', 'bg-rose-600');
+        document.getElementById('btn-voice-call').innerHTML = '<span>📞</span><span class="hidden sm:inline">通話中</span>';
+
+        const slider = document.getElementById('mic-gain-slider');
+        if (slider) slider.value = micGainPercent;
+        updateMicGain(micGainPercent);
+
+        if (peerJsInstance && isOnlinePeerJs) {
+          knownPeers.forEach((p, uid) => {
+            if (p.roomId === activeVoiceRoomId) {
+              const call = peerJsInstance.call('p2phub_' + uid, stream, { metadata: { kind: 'voice' } });
+              attachRemoteMediaCall(call, uid, 'voice');
+            }
+          });
+        }
+        broadcastPacket({ type: 'voice_join', uid: myId }, activeVoiceRoomId);
+        showToast(`ボイス通話に参加しました！（${getRoomDisplayName(activeVoiceRoomId)}）`, 'success');
+      } catch (err) {
+        showToast('マイクの許可が得られませんでした', 'error');
+      }
+    };
+
+    window.leaveVoiceCall = () => {
+      inVoiceCall = false;
+      activeVoiceRoomId = '';
+      activeMediaCalls.forEach(c => { try { c.close(); } catch (e) {} });
+      activeMediaCalls.clear();
+      if (processedMicStream) {
+        processedMicStream.getTracks().forEach(t => t.stop());
+        processedMicStream = null;
+      }
+      document.getElementById('voice-control-bar').classList.add('hidden');
+      const btn = document.getElementById('btn-voice-call');
+      btn.classList.replace('bg-rose-600', 'bg-emerald-600');
+      btn.innerHTML = '<span>📞</span><span class="hidden sm:inline">通話参加</span>';
+      showToast('ボイス通話を切断しました', 'info');
+    };
+
+    window.toggleScreenShare = async () => {
+      if (screenStream) {
+        stopScreenShare();
+        return;
+      }
+      try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        const panel = document.getElementById('screen-share-panel');
+        const video = document.getElementById('screen-share-video');
+        video.srcObject = screenStream;
+        panel.classList.remove('hidden');
+        screenStream.getVideoTracks()[0].onended = () => stopScreenShare();
+        if (peerJsInstance && isOnlinePeerJs) {
+          knownPeers.forEach((p, uid) => {
+            if (p.roomId === currentRoomId) {
+              const call = peerJsInstance.call('p2phub_' + uid, screenStream, { metadata: { kind: 'screen' } });
+              attachRemoteMediaCall(call, uid, 'screen');
+            }
+          });
+        }
+        broadcastPacket({ type: 'screen_share_start', uid: myId }, currentRoomId);
+        showToast('画面共有を開始しました', 'success');
+      } catch (e) {
+        showToast('画面共有がキャンセルされました', 'info');
+      }
+    };
+
+    window.stopScreenShare = () => {
+      if (screenStream) {
+        screenStream.getTracks().forEach(t => t.stop());
+        screenStream = null;
+      }
+      const panel = document.getElementById('screen-share-panel');
+      if (panel) panel.classList.add('hidden');
+    };
+
+    // ==========================================
+    // 4. ネットワークエンジン（ハイブリッド / オンライン / 443ポート / ローカル）
+    // ==========================================
+    let mqttClient = null;
+    let peerJsInstance = null;
+    let isOnlinePeerJs = false;
+    let isMqttConnected = false;
+    let localChannel = null;
+    const subscribedTopics = new Set();
+
+    function setConnStatus(color, text) {
+      const dot = document.getElementById('conn-dot');
+      const lbl = document.getElementById('conn-status-text');
+      if (dot) dot.className = `w-2 h-2 rounded-full ${color}`;
+      if (lbl) lbl.textContent = text;
+    }
+
+    window.changeConnMode = (mode) => {
+      connMode = mode;
+      save6x('conn_mode', mode);
+      initNetwork();
+      showToast('通信モードを切り替えました', 'info');
+    };
+
+    window.reconnectNetwork = () => {
+      initNetwork();
+      showToast('再接続しています...', 'info');
+    };
+
+    window.runNetworkDiagnostics = () => {
+      showToast(`🩺 モード:${connMode} / MQTT:${isMqttConnected ? 'OK' : 'OFF'} / 443P2P:${isOnlinePeerJs ? 'OK' : 'OFF'} / 相手:${knownPeers.size}人`, 'info');
+      broadcastHello();
+    };
+
+    function cleanupNetwork() {
+      if (mqttClient) { try { mqttClient.end(true); } catch (e) {} mqttClient = null; }
+      isMqttConnected = false;
+      subscribedTopics.clear();
+      if (peerJsInstance) { try { peerJsInstance.destroy(); } catch (e) {} peerJsInstance = null; }
+      isOnlinePeerJs = false;
+      if (localChannel) { try { localChannel.close(); } catch (e) {} localChannel = null; }
+    }
+
+    function initNetwork() {
+      cleanupNetwork();
+      const sel = document.getElementById('conn-mode-select');
+      if (sel) sel.value = connMode;
+
+      // ローカルP2P (BroadcastChannel)
+      if (connMode === 'hybrid' || connMode === 'local') {
+        try {
+          localChannel = new BroadcastChannel('p2p_connect_hub_local_v1');
+          localChannel.onmessage = (ev) => handleIncomingPacket(ev.data);
+        } catch (e) {}
+      }
+
+      if (connMode === 'local') {
+        setConnStatus('bg-emerald-500', '🏠 ローカルP2P限定');
+        broadcastHello();
+        return;
+      }
+
+      // MQTT
+      if ((connMode === 'hybrid' || connMode === 'online') && typeof mqtt !== 'undefined') {
+        setConnStatus('bg-amber-400 animate-pulse', '接続中...');
+        try {
+          mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+            clientId: 'p2phub_' + myId + '_' + Math.random().toString(36).slice(2, 5),
+            clean: true,
+            reconnectPeriod: 4000
+          });
+          mqttClient.on('connect', () => {
+            isMqttConnected = true;
+            setConnStatus('bg-emerald-500', '🌐 オンラインP2P接続済');
+            ensureTopicSubscribed('p2p_connect_hub_v1/room/lobby');
+            ensureTopicSubscribed(`p2p_connect_hub_v1/room/${currentRoomId}`);
+            broadcastHello();
+          });
+          mqttClient.on('message', (_topic, payload) => {
+            try {
+              handleIncomingPacket(JSON.parse(payload.toString()));
+            } catch (e) {}
+          });
+        } catch (e) {}
+      }
+
+      // PeerJS (443ポート WebRTC)
+      if ((connMode === 'hybrid' || connMode === 'online' || connMode === 'webrtc443') && typeof Peer !== 'undefined') {
+        try {
+          peerJsInstance = new Peer('p2phub_' + myId);
+          peerJsInstance.on('open', () => {
+            isOnlinePeerJs = true;
+            if (connMode === 'webrtc443') setConnStatus('bg-sky-500', '🔒 443ポートWebRTC待機中');
+            broadcastHello();
+          });
+          peerJsInstance.on('call', (call) => {
+            const kind = call.metadata?.kind || 'voice';
+            if (kind === 'screen') {
+              call.answer();
+              attachRemoteMediaCall(call, call.peer.replace(/^p2phub_/, ''), 'screen');
+            } else {
+              call.answer(processedMicStream || undefined);
+              attachRemoteMediaCall(call, call.peer.replace(/^p2phub_/, ''), 'voice');
+            }
+          });
+        } catch (e) {}
+      }
+    }
+
+    function ensureTopicSubscribed(topic) {
+      if (!mqttClient || !isMqttConnected || subscribedTopics.has(topic)) return;
+      subscribedTopics.add(topic);
+      mqttClient.subscribe(topic);
+    }
+
+    function syncRoomRendezvous443(rid) {
+      if (!peerJsInstance || !isOnlinePeerJs) return;
+      broadcastHello();
+    }
+
+    function broadcastPacket(payload, rid = currentRoomId) {
+      const pkt = {
+        ...payload,
+        senderId: myId,
+        roomId: rid,
+        ts: Date.now()
+      };
+      if (localChannel) {
+        try { localChannel.postMessage(pkt); } catch (e) {}
+      }
+      if (mqttClient && isMqttConnected && connMode !== 'local' && connMode !== 'webrtc443') {
+        try {
+          mqttClient.publish(`p2p_connect_hub_v1/room/${rid}`, JSON.stringify(pkt));
+        } catch (e) {}
+      }
+    }
+
+    function broadcastHello() {
+      broadcastPacket({
+        type: 'hello',
+        name: myName,
+        emoji: myEmoji,
+        roomId: currentRoomId,
+        announcement: adminAnnouncement,
+        banned: Array.from(bannedUserIds)
+      }, currentRoomId);
+    }
+
+    function handleIncomingPacket(pkt) {
+      if (!pkt || pkt.senderId === myId) return;
+      if (pkt.type === 'hello') {
+        knownPeers.set(pkt.senderId, {
+          uid: pkt.senderId,
+          name: pkt.name || pkt.senderId,
+          emoji: pkt.emoji || '👤',
+          roomId: pkt.roomId || 'lobby'
+        });
+        if (typeof pkt.announcement === 'string' && pkt.announcement) {
+          adminAnnouncement = pkt.announcement;
+        }
+        if (Array.isArray(pkt.banned)) {
+          pkt.banned.forEach(u => bannedUserIds.add(u));
+        }
+        applyAdminUI();
+        renderOnlineMembers();
+      } else if (pkt.type === 'admin_sync') {
+        if (typeof pkt.announcement === 'string') adminAnnouncement = pkt.announcement;
+        if (Array.isArray(pkt.banned)) {
+          bannedUserIds.clear();
+          pkt.banned.forEach(u => bannedUserIds.add(u));
+        }
+        applyAdminUI();
+      } else if (pkt.type === 'chat' && pkt.msg) {
+        clearTypingUser(pkt.roomId || 'lobby', pkt.senderId);
+        pushChatMessage(pkt.roomId || 'lobby', pkt.msg);
+      } else if (pkt.type === 'typing') {
+        recordTypingUser(pkt.roomId || currentRoomId, pkt.senderId, pkt.name || pkt.senderId);
+      } else if (pkt.type === 'typing_stop') {
+        clearTypingUser(pkt.roomId || currentRoomId, pkt.senderId);
+      } else if (pkt.type === 'read_receipt' && Array.isArray(pkt.msgIds)) {
+        const targetRid = pkt.roomId || currentRoomId;
+        pkt.msgIds.forEach(mid => recordReadReceipt(targetRid, mid, pkt.senderId));
+      } else if (pkt.type === 'voice_join') {
+        if (inVoiceCall && pkt.roomId === activeVoiceRoomId && processedMicStream && peerJsInstance && isOnlinePeerJs) {
+          const call = peerJsInstance.call('p2phub_' + pkt.uid, processedMicStream, { metadata: { kind: 'voice' } });
+          attachRemoteMediaCall(call, pkt.uid, 'voice');
+        }
+      }
+    }
+
+    // ==========================================
+    // 5. 大富豪（階段・スート縛り・戦略CPU対応）
+    // ==========================================
+    const DF_SUITS = ['♠', '♥', '♦', '♣'];
+    const DF_RANKS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]; // 14=A, 15=2
+    const DF_LABELS = { 3:'3', 4:'4', 5:'5', 6:'6', 7:'7', 8:'8', 9:'9', 10:'10', 11:'J', 12:'Q', 13:'K', 14:'A', 15:'2', 16:'JK' };
+    let dfState = null;
+    let dfSelectedIds = new Set();
+
+    window.toggleGameModal = (show) => {
+      const m = document.getElementById('modal-game');
+      if (m) m.classList.toggle('hidden', !show);
+      if (show && !dfState) renderDaifugo();
+    };
+
+    function createShuffledDeck() {
+      const deck = [];
+      let id = 0;
+      for (const s of DF_SUITS) {
+        for (const r of DF_RANKS) {
+          deck.push({ id: id++, suit: s, rank: r });
+        }
+      }
+      deck.push({ id: id++, suit: 'JK', rank: 16 });
+      deck.push({ id: id++, suit: 'JK', rank: 16 });
+      // 暗号学的乱数シャッフル
+      const arr = new Uint32Array(deck.length);
+      crypto.getRandomValues(arr);
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = arr[i] % (i + 1);
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      return deck;
+    }
+
+    window.startDaifugoVsCpu = () => {
+      const deck = createShuffledDeck();
+      const players = [
+        { name: myName, isCpu: false, hand: [] },
+        { name: 'CPU 1', isCpu: true, hand: [] },
+        { name: 'CPU 2', isCpu: true, hand: [] },
+        { name: 'CPU 3', isCpu: true, hand: [] }
+      ];
+      deck.forEach((c, idx) => players[idx % 4].hand.push(c));
+      players.forEach(p => p.hand.sort((a, b) => a.rank - b.rank));
+      dfSelectedIds.clear();
+      dfState = {
+        players,
+        turn: 0,
+        lastPlay: null, // { cards, type: 'single'|'set'|'stairs', rank, count, suits }
+        lastPlayerIdx: -1,
+        lockedSuits: null,
+        passCount: 0,
+        status: 'あなたのターンです！'
+      };
+      renderDaifugo();
+    };
+
+    function analyzePlay(cards) {
+      if (!cards || cards.length === 0) return null;
+      if (cards.length === 1) {
+        return { cards, type: 'single', rank: cards[0].rank, count: 1, suits: cards[0].suit === 'JK' ? [] : [cards[0].suit] };
+      }
+      const jokers = cards.filter(c => c.rank === 16);
+      const normals = cards.filter(c => c.rank !== 16).sort((a, b) => a.rank - b.rank);
+      // 同じ数字セット（ペア・トリプル）
+      if (normals.length > 0 && normals.every(c => c.rank === normals[0].rank)) {
+        return { cards, type: 'set', rank: normals[0].rank, count: cards.length, suits: normals.map(c => c.suit).sort() };
+      }
+      // 階段（3枚以上・同じスート・連番＋ジョーカー補完）
+      if (cards.length >= 3 && normals.length > 0 && normals.every(c => c.suit === normals[0].suit)) {
+        let neededJokers = 0;
+        for (let i = 1; i < normals.length; i++) {
+          const diff = normals[i].rank - normals[i - 1].rank;
+          if (diff === 0) return null;
+          neededJokers += (diff - 1);
+        }
+        if (neededJokers <= jokers.length) {
+          return { cards, type: 'stairs', rank: normals[normals.length - 1].rank, count: cards.length, suits: [normals[0].suit] };
+        }
+      }
+      return null;
+    }
+
+    function canBeatLast(play) {
+      if (!play) return false;
+      if (!dfState.lastPlay) return true;
+      const lp = dfState.lastPlay;
+      if (play.count !== lp.count) return false;
+      if (play.type !== lp.type) return false;
+      if (dfState.lockedSuits && play.suits.length > 0) {
+        const sameSuit = play.suits.every(s => dfState.lockedSuits.includes(s));
+        if (!sameSuit) return false;
+      }
+      return play.rank > lp.rank;
+    }
+
+    function applyPlay(playerIdx, play) {
+      const p = dfState.players[playerIdx];
+      const usedIds = new Set(play.cards.map(c => c.id));
+      p.hand = p.hand.filter(c => !usedIds.has(c.id));
+
+      // スート縛り判定
+      if (dfState.lastPlay && dfState.lastPlay.suits.length > 0 && play.suits.length > 0) {
+        const prev = dfState.lastPlay.suits.slice().sort().join(',');
+        const curr = play.suits.slice().sort().join(',');
+        if (prev === curr) {
+          dfState.lockedSuits = play.suits.slice();
+        }
+      }
+      dfState.lastPlay = play;
+      dfState.lastPlayerIdx = playerIdx;
+      dfState.passCount = 0;
+      dfState.status = `${p.name} が ${play.cards.map(c => c.suit === 'JK' ? 'JK' : c.suit + DF_LABELS[c.rank]).join(' ')} を出しました`;
+
+      if (p.hand.length === 0) {
+        dfState.status = `🎉 ${p.name} の勝利！（ゲーム終了）`;
+        dfState.turn = -1;
+        renderDaifugo();
+        return;
+      }
+      advanceTurn();
+    }
+
+    function advanceTurn() {
+      dfState.turn = (dfState.turn + 1) % dfState.players.length;
+      if (dfState.passCount >= dfState.players.length - 1 || dfState.turn === dfState.lastPlayerIdx) {
+        dfState.lastPlay = null;
+        dfState.lockedSuits = null;
+        dfState.passCount = 0;
+        dfState.status = `場が流れました！ ${dfState.players[dfState.turn].name} のターンです`;
+      }
+      renderDaifugo();
+      if (dfState.turn >= 0 && dfState.players[dfState.turn].isCpu) {
+        setTimeout(runCpuTurn, 650);
+      }
+    }
+
+    function runCpuTurn() {
+      if (!dfState || dfState.turn < 0) return;
+      const p = dfState.players[dfState.turn];
+      if (!p.isCpu) return;
+      // 単純かつ確実なシングル探索
+      for (const c of p.hand) {
+        const play = analyzePlay([c]);
+        if (canBeatLast(play)) {
+          applyPlay(dfState.turn, play);
+          return;
+        }
+      }
+      dfState.passCount++;
+      dfState.status = `${p.name} はパスしました`;
+      advanceTurn();
+    }
+
+    window.playSelectedDaifugoCards = () => {
+      if (!dfState || dfState.turn !== 0) return;
+      const chosen = dfState.players[0].hand.filter(c => dfSelectedIds.has(c.id));
+      const play = analyzePlay(chosen);
+      if (!play || !canBeatLast(play)) {
+        showToast('その組み合わせは出せません（枚数・強さ・スート縛りを確認）', 'warn');
+        return;
+      }
+      dfSelectedIds.clear();
+      applyPlay(0, play);
+    };
+
+    window.passDaifugoTurn = () => {
+      if (!dfState || dfState.turn !== 0) return;
+      dfSelectedIds.clear();
+      dfState.passCount++;
+      dfState.status = `${dfState.players[0].name} はパスしました`;
+      advanceTurn();
+    };
+
+    window.clearSelectedDaifugoCards = () => {
+      dfSelectedIds.clear();
+      renderDaifugo();
+    };
+
+    window.toggleCardSelect = (id) => {
+      if (dfSelectedIds.has(id)) dfSelectedIds.delete(id);
+      else dfSelectedIds.add(id);
+      renderDaifugo();
+    };
+
+    function renderCardHtml(c, clickable = false) {
+      const isRed = c.suit === '♥' || c.suit === '♦';
+      const isSel = dfSelectedIds.has(c.id);
+      const label = c.suit === 'JK' ? 'JK' : DF_LABELS[c.rank];
+      return `
+        <div ${clickable ? `onclick="toggleCardSelect(${c.id})"` : ''} class="playing-card w-11 h-16 sm:w-12 sm:h-18 flex flex-col items-center justify-center font-extrabold ${clickable ? 'cursor-pointer' : ''} ${isSel ? 'selected' : ''} ${isRed ? 'text-rose-600' : 'text-slate-900'}">
+          <div class="text-xs leading-none">${c.suit === 'JK' ? '🃏' : c.suit}</div>
+          <div class="text-sm sm:text-base leading-tight">${label}</div>
+        </div>
+      `;
+    }
+
+    function renderDaifugo() {
+      const oppEl = document.getElementById('df-opponents-row');
+      const statusEl = document.getElementById('df-status-text');
+      const tableEl = document.getElementById('df-table-cards');
+      const handEl = document.getElementById('df-my-hand');
+      const lockEl = document.getElementById('df-lock-badge');
+      if (!dfState) return;
+
+      oppEl.innerHTML = dfState.players.slice(1).map((p, i) => `
+        <div class="px-3 py-1.5 rounded-xl border text-xs font-bold ${dfState.turn === i + 1 ? 'bg-amber-400/20 border-amber-400 text-amber-200' : 'bg-black/30 border-white/15 text-emerald-100'}">
+          ${escapeHtml(p.name)}: 残り ${p.hand.length}枚
+        </div>
+      `).join('');
+
+      statusEl.textContent = dfState.status;
+      if (dfState.lockedSuits) {
+        lockEl.textContent = `🔒 スート縛り (${dfState.lockedSuits.join('')})`;
+        lockEl.classList.remove('hidden');
+      } else {
+        lockEl.classList.add('hidden');
+      }
+
+      tableEl.innerHTML = dfState.lastPlay
+        ? dfState.lastPlay.cards.map(c => renderCardHtml(c, false)).join('')
+        : '<div class="text-xs text-emerald-200/60">場にカードはありません</div>';
+
+      handEl.innerHTML = dfState.players[0].hand.map(c => renderCardHtml(c, true)).join('');
+    }
+
+    // 初期化起動
+    document.addEventListener('DOMContentLoaded', () => {
+      updateMyProfileUI();
+      applyAdminUI();
+      applyGlobalNotifButtonUI();
+      applyCurrentRoomNotifButtonUI();
+      renderRoomList();
+      renderDmList();
+      renderCurrentRoomView();
+      renderOnlineMembers();
+      initNetwork();
+    });
+  </script>
+</body>
+</html>
